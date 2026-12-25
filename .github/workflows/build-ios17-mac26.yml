@@ -1,0 +1,58 @@
+name: Build iOS17 IPA (macOS 26 Intel)
+
+# 本公开仓库只承载构建工作流：源码与构建脚本从私有仓库 QingC12/DYduo 拉取。
+# README 保持空白，不提交构建物、不打 tag；IPA 仅作为 Actions artifact 提供。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 抢先接取构建 / 结束未接取的对手任务
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/claim-build-race.py
+
+      - name: 从私有仓库 DYduo 拉取工作流与源码
+        env:
+          DYDUO_SOURCE_TOKEN: ${{ secrets.DYDUO_SOURCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$DYDUO_SOURCE_TOKEN" ] || { echo "::error::请在此公开仓库 Actions Secrets 添加 DYDUO_SOURCE_TOKEN（可读 QingC12/DYduo）"; exit 1; }
+          AUTH=$(printf 'x:%s' "$DYDUO_SOURCE_TOKEN" | base64 | tr -d '\n')
+          curl -fsSL -H "Authorization: Basic $AUTH" \
+            https://raw.githubusercontent.com/QingC12/DYduo/main/scripts/build-ios17-ci.sh -o build-ios17-ci.sh
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone --depth 1 https://github.com/QingC12/DYduo.git src
+          cp build-ios17-ci.sh src/scripts/build-ios17-ci.sh
+          echo "已拉取私有仓库源码，提交=$(git -C src rev-parse --short HEAD)"
+
+      - name: 编译 iOS 17 IPA
+        run: bash src/scripts/build-ios17-ci.sh
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-mac26-intel-${{ github.run_number }}
+          path: |
+            src/build.log
+            build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DouDuo-ios17-mac26-intel-${{ github.run_number }}
+          path: src/build/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 30
