@@ -65,36 +65,31 @@ jobs:
                       raise
 
 
-              if not TOKEN or not REPO or not SELF_ID:
-                  print("RACE: missing GITHUB_TOKEN / GITHUB_REPOSITORY / GITHUB_RUN_ID", file=sys.stderr)
-                  sys.exit(2)
+          if not TOKEN or not REPO or not SELF_ID:
+              print("RACE: missing token/repo/run_id", file=sys.stderr)
+              sys.exit(2)
 
-              runs = req("GET", f"/repos/{REPO}/actions/runs?per_page=50")["workflow_runs"]
-              rivals = [
-                  r for r in runs
-                  if r["id"] != SELF_ID
-                  and r["name"].startswith(WORKFLOW_PREFIX)
-                  and r["status"] in ("queued", "in_progress")
-              ]
-              if not rivals:
-                  print(f"RACE: run {SELF_ID} won, no competing build runs")
-                  return
+          runs = req("GET", f"/repos/{REPO}/actions/runs?per_page=50")["workflow_runs"]
+          rivals = [
+              r for r in runs
+              if r["id"] != SELF_ID
+              and r["name"].startswith(WORKFLOW_PREFIX)
+              and r["status"] in ("queued", "in_progress")
+          ]
+          if not rivals:
+              print(f"RACE: run {SELF_ID} won, no competing build runs")
+              sys.exit(0)
 
-              # 若已有更早接取的对手正在构建，本 run 立刻让位，避免占用两个任务数
-              older_active = [r for r in rivals if r["status"] == "in_progress" and r["id"] < SELF_ID]
-              if older_active:
-                  print(f"RACE: run {older_active[0]['id']} already claimed; yielding run {SELF_ID}")
-                  cancel(SELF_ID)
-                  sys.exit(3)
+          older_active = [r for r in rivals if r["status"] == "in_progress" and r["id"] < SELF_ID]
+          if older_active:
+              print(f"RACE: run {older_active[0]['id']} already claimed; yielding run {SELF_ID}")
+              cancel(SELF_ID)
+              sys.exit(3)
 
-              # 本 run 已接取：结束所有仍处于排队状态（未接取）的对手
-              for r in sorted(rivals, key=lambda x: x["id"]):
-                  if r["status"] == "queued":
-                      cancel(r["id"])
-                  elif r["status"] == "in_progress" and r["id"] > SELF_ID:
-                      # 极端并发下双方都已接取：由 run id 较小者收尾，较大者自行退出
-                      cancel(r["id"])
-              print(f"RACE: run {SELF_ID} claimed the build slot")
+          for r in sorted(rivals, key=lambda x: x["id"]):
+              if r["status"] == "queued" or (r["status"] == "in_progress" and r["id"] > SELF_ID):
+                  cancel(r["id"])
+          print(f"RACE: run {SELF_ID} claimed the build slot")
           PY
 
       - name: 从私有仓库 DYduo 拉取工作流与源码
