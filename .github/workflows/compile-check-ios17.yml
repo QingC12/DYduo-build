@@ -28,7 +28,7 @@ jobs:
       - name: 静态断言（布局 / 进度条 / 评论字段 / 版本号）
         run: python3 src/scripts/check_layout.py
 
-      - name: Debug 编译检查（不打包 IPA）
+      - name: Release 编译检查（不打包 IPA，与正式出包同一套源码条件）
         working-directory: src
         run: |
           set -euo pipefail
@@ -42,7 +42,7 @@ jobs:
           mkdir -p build
           set -o pipefail
           xcodebuild -project DouDuo.xcodeproj -scheme DouDuo \
-            -configuration Debug -destination 'generic/platform=iOS' \
+            -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedDataCheck \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \

@@ -4,8 +4,6 @@ name: Build iOS17 IPA (macOS 15 Intel)
 # README 保持空白，不提交构建物、不提交其他目录/文件、不打 tag；IPA 仅作为 Actions artifact 提供。
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   actions: write
