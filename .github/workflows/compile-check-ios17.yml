@@ -1,0 +1,66 @@
+name: Compile Check iOS17 (no IPA)
+
+# 轻量编译门禁：只拉私有源码 + 静态断言 + Debug 编译，不 archive、不打包、不产 IPA。
+# 通过后再触发双 Intel 竞速出包，避免把编译错误浪费在完整构建上。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-check:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 从私有仓库 DYduo 拉取源码
+        env:
+          DYDUO_SOURCE_TOKEN: ${{ secrets.DYDUO_SOURCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$DYDUO_SOURCE_TOKEN" ] || { echo "::error::缺少 DYDUO_SOURCE_TOKEN"; exit 1; }
+          AUTH=$(printf 'x:%s' "$DYDUO_SOURCE_TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone --depth 1 https://github.com/QingC12/DYduo.git src
+          echo "源码提交=$(git -C src rev-parse --short HEAD)"
+
+      - name: 静态断言（布局 / 进度条 / 评论字段 / 版本号）
+        run: python3 src/scripts/check_layout.py
+
+      - name: Debug 编译检查（不打包 IPA）
+        working-directory: src
+        run: |
+          set -euo pipefail
+          CANDIDATE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)
+          [ -n "$CANDIDATE" ] || { echo "::error::runner 上没有 Xcode"; exit 1; }
+          sudo xcode-select -s "$CANDIDATE"
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          sh scripts/fetch-vlckit.sh
+          xcodegen generate
+          mkdir -p build
+          set -o pipefail
+          xcodebuild -project DouDuo.xcodeproj -scheme DouDuo \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedDataCheck \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            build > build/check.log 2>&1 || {
+              echo "::error::编译检查失败"
+              grep -nE "(: error:|fatal error|Failed frontend|Stack dump)" build/check.log | head -100 || true
+              tail -120 build/check.log
+              exit 1
+            }
+          tail -10 build/check.log
+          echo "COMPILE_CHECK=OK"
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-check-log-${{ github.run_number }}
+          path: |
+            src/build/check.log
+          if-no-files-found: ignore
+          retention-days: 7
