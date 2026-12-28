@@ -1,125 +1,63 @@
-name: Build iOS17 IPA (macOS 26 Intel)
-
-# 本公开仓库只承载构建工作流：源码与构建脚本从私有仓库 QingC12/DYduo 拉取。
-# README 保持空白，不提交构建物、不提交其他目录/文件、不打 tag；IPA 仅作为 Actions artifact 提供。
+name: Device lane 26
+run-name: lane-${{ inputs.batch }}
 on:
   workflow_dispatch:
-
+    inputs:
+      batch: {type: string, required: true}
+      revision: {type: string, required: true}
 permissions:
   actions: write
   contents: read
-
 jobs:
-  build:
+  run:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-
-      - name: 抢先接取构建 / 结束未接取的对手任务
+      - name: Claim
+        id: race
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ inputs.batch }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-          import urllib.error
-          import urllib.request
-
-          API = "https://api.github.com"
-          TOKEN = os.environ.get("GITHUB_TOKEN", "")
-          REPO = os.environ.get("GITHUB_REPOSITORY", "")
-          SELF_ID = int(os.environ.get("GITHUB_RUN_ID", "0"))
-          WORKFLOW_PREFIX = "Build iOS17 IPA"
-
-
-          def req(method, path, body=None):
-              data = json.dumps(body).encode() if body is not None else None
-              r = urllib.request.Request(
-                  API + path,
-                  data=data,
-                  method=method,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": "Bearer " + TOKEN,
-                      "User-Agent": "DYduo-build-race",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                  },
-              )
-              with urllib.request.urlopen(r, timeout=25) as resp:
-                  raw = resp.read()
-                  return json.loads(raw) if raw else {}
-
-
-          def cancel(run_id):
-              try:
-                  req("POST", f"/repos/{REPO}/actions/runs/{run_id}/cancel")
-                  print(f"RACE: cancelled run {run_id}")
-              except urllib.error.HTTPError as e:
-                  if e.code == 409:
-                      print(f"RACE: run {run_id} already completed, skip")
-                  else:
-                      raise
-
-
-          if not TOKEN or not REPO or not SELF_ID:
-              print("RACE: missing token/repo/run_id", file=sys.stderr)
-              sys.exit(2)
-
-          runs = req("GET", f"/repos/{REPO}/actions/runs?per_page=50")["workflow_runs"]
-          rivals = [
-              r for r in runs
-              if r["id"] != SELF_ID
-              and r["name"].startswith(WORKFLOW_PREFIX)
-              and r["status"] in ("queued", "in_progress")
-          ]
-          if not rivals:
-              print(f"RACE: run {SELF_ID} won, no competing build runs")
-              sys.exit(0)
-
-          older_active = [r for r in rivals if r["status"] == "in_progress" and r["id"] < SELF_ID]
-          if older_active:
-              print(f"RACE: run {older_active[0]['id']} already claimed; yielding run {SELF_ID}")
-              cancel(SELF_ID)
-              sys.exit(3)
-
-          for r in sorted(rivals, key=lambda x: x["id"]):
-              if r["status"] == "queued" or (r["status"] == "in_progress" and r["id"] > SELF_ID):
-                  cancel(r["id"])
-          print(f"RACE: run {SELF_ID} claimed the build slot")
-          PY
-
-      - name: 从私有仓库 DYduo 拉取工作流与源码
+          set -eu
+          [[ "$GROUP" =~ ^[a-f0-9]{16}$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions/runs"
+          me=$GITHUB_RUN_ID
+          other=$(gh api "$api?event=workflow_dispatch&per_page=30" --jq ".workflow_runs[]|select(.display_title==\"lane-$GROUP\" and .id!=$me and .head_sha==\"$GITHUB_SHA\")|.id" | head -1)
+          if [[ -n "$other" ]]; then
+            a=$(gh api "$api/$me/jobs" --jq '.jobs[0].started_at // "z"')
+            b=$(gh api "$api/$other/jobs" --jq '.jobs[0].started_at // "z"')
+            if [[ "$b-$other" < "$a-$me" ]]; then
+              gh api -X POST "$api/$me/cancel" >/dev/null || true
+              exit 0
+            fi
+            gh api -X POST "$api/$other/cancel" >/dev/null || true
+          fi
+          echo 'won=true' >> "$GITHUB_OUTPUT"
+      - name: Prepare
+        if: steps.race.outputs.won == 'true'
         env:
-          DYDUO_SOURCE_TOKEN: ${{ secrets.DYDUO_SOURCE_TOKEN }}
+          CI_ACCESS: ${{ secrets.DYDUO_SOURCE_TOKEN }}
+          REV: ${{ inputs.revision }}
         run: |
-          set -euo pipefail
-          [ -n "$DYDUO_SOURCE_TOKEN" ] || { echo "::error::请在此公开仓库 Actions Secrets 添加 DYDUO_SOURCE_TOKEN（可读 QingC12/DYduo）"; exit 1; }
-          AUTH=$(printf 'x:%s' "$DYDUO_SOURCE_TOKEN" | base64 | tr -d '\n')
-          curl -fsSL -H "Authorization: Basic $AUTH" \
-            https://raw.githubusercontent.com/QingC12/DYduo/main/scripts/build-ios17-ci.sh -o build-ios17-ci.sh
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone --depth 1 https://github.com/QingC12/DYduo.git src
-          cp build-ios17-ci.sh src/scripts/build-ios17-ci.sh
-          echo "已拉取私有仓库源码，提交=$(git -C src rev-parse --short HEAD)"
-
-      - name: 编译 iOS 17 IPA
-        run: bash src/scripts/build-ios17-ci.sh
-
-      - name: 上传构建日志
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-mac26-intel-${{ github.run_number }}
-          path: |
-            src/build.log
-            build.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DouDuo-ios17-mac26-intel-${{ github.run_number }}
-          path: src/build/ipa/*.ipa
-          if-no-files-found: error
-          retention-days: 30
+          set -eu
+          exec >/dev/null 2>&1
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]]
+          git -c credential.helper= -c 'credential.helper=!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$CI_ACCESS"; fi; }; f' clone --depth 1 --branch main https://github.com/QingC12/DYduo.git src
+          cd src
+          test "$(git rev-parse HEAD)" = "$REV"
+          python3 scripts/ci-transfer.py check
+      - name: Compile
+        id: build
+        if: steps.race.outputs.won == 'true'
+        run: |
+          cd src
+          bash scripts/build-ios17-ci.sh >../diagnostic 2>&1
+      - name: Return
+        if: always() && !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        env:
+          CI_ACCESS: ${{ secrets.DYDUO_SOURCE_TOKEN }}
+        run: |
+          cd src
+          python3 scripts/ci-transfer.py "${{ steps.build.outcome == 'success' && '0' || '1' }}" 2>/dev/null
